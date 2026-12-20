@@ -262,6 +262,7 @@ function render(s){
   $("stateName").textContent=st.t;
   $("stateDesc").textContent=st.d;
   const alarmOn=s.state>=3;
+  if(s.state===4)$("stateDesc").textContent=s.reason===2?"配戴者長按按鈕求救，手環持續響鈴。":"已超過取消時間，手環持續響鈴。";
   if(alarmOn){
     $("alarmTitle").textContent=s.state===3?"預警：請確認配戴者狀況":"警報："+(s.reason===2?"手動求救":"偵測到跌倒");
     $("alarmText").textContent=(REASON[s.reason]||"")+"。"+(s.conf?CONF[s.conf]+"。":"")+"若沒有事，請取消警報。";
