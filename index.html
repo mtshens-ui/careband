@@ -1,0 +1,495 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>長照手環監看</title>
+<meta name="claude:search" content="透過 Web Bluetooth 連接 CareBand 長照手環的監看頁面。顯示待機、預警、警報狀態，即時心率與加速度，提供取消警報按鈕、事件紀錄與門檻設定。也有不需手環的示範模式。像是穿戴裝置的監控面板或跌倒偵測儀表板。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@500;600&family=Noto+Sans+TC:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+/* 版面: 單欄監看面板，狀態卡在最上方，其次警報操作、數值、紀錄、設定 */
+:root{
+  --bg:#eef2f4; --surface:#ffffff; --ink:#14232b; --muted:#5a6b75; --line:#d5dde2;
+  --accent:#0b7a75; --on-accent:#ffffff;
+  --ok:#1f8a4c; --ok-bg:#e6f5ec; --warn:#b36b00; --warn-bg:#fff2dc; --crit:#c62828; --crit-bg:#fdeaea;
+  --font-body:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif;
+  --font-num:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){
+  --bg:#0f171b; --surface:#172127; --ink:#e6eef2; --muted:#93a5b0; --line:#2a3841;
+  --accent:#3fc1b8; --on-accent:#08201e;
+  --ok:#4cc27f; --ok-bg:#16301f; --warn:#f0a53a; --warn-bg:#3a2c14; --crit:#ff7070; --crit-bg:#3d1e20; color-scheme:dark;}}
+:root[data-theme="dark"]{
+  --bg:#0f171b; --surface:#172127; --ink:#e6eef2; --muted:#93a5b0; --line:#2a3841;
+  --accent:#3fc1b8; --on-accent:#08201e;
+  --ok:#4cc27f; --ok-bg:#16301f; --warn:#f0a53a; --warn-bg:#3a2c14; --crit:#ff7070; --crit-bg:#3d1e20; color-scheme:dark;}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--font-body);line-height:1.55}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body data-level="idle">
+
+<style>
+.wrap{max-width:720px;margin:0 auto;padding:16px 16px 40px;display:flex;flex-direction:column;gap:16px}
+header.top{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px}
+header.top h1{margin:0;font-size:1.25rem;font-weight:700;letter-spacing:.01em;text-wrap:balance}
+header.top p{margin:0;color:var(--muted);font-size:.85rem}
+.conn{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.chip{display:inline-flex;align-items:center;gap:8px;padding:6px 12px;border-radius:999px;border:1px solid var(--line);background:var(--surface);font-size:.85rem;font-weight:500}
+.chip i{width:9px;height:9px;border-radius:50%;background:var(--muted);display:inline-block}
+.chip[data-s="connected"] i{background:var(--ok)}
+.chip[data-s="connecting"] i{background:var(--warn)}
+.chip[data-s="lost"] i{background:var(--crit)}
+.chip[data-s="demo"] i{background:var(--accent)}
+button{font:inherit;cursor:pointer}
+.btn{min-height:44px;padding:0 18px;border-radius:10px;border:1px solid var(--line);background:var(--surface);color:var(--ink);font-weight:500}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--on-accent);font-weight:700}
+.btn:focus-visible,summary:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.btn[disabled]{opacity:.5;cursor:not-allowed}
+.banner{padding:10px 14px;border-radius:10px;font-size:.9rem;border:1px solid var(--line);background:var(--surface)}
+.banner.warn{background:var(--warn-bg);border-color:var(--warn);color:var(--ink)}
+.banner.crit{background:var(--crit-bg);border-color:var(--crit)}
+.banner[hidden]{display:none}
+</style>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>CareBand 長照手環</h1>
+      <p>跌倒偵測與心率監看</p>
+    </div>
+    <div class="conn">
+      <span class="chip" id="chip" data-s="idle"><i></i><span id="chipText">尚未連線</span></span>
+      <button class="btn primary" id="btnConnect" type="button">連線手環</button>
+    </div>
+  </header>
+
+  <div class="banner warn" id="bnSupport" hidden></div>
+  <div class="banner warn" id="bnLost" hidden></div>
+  <div class="banner" id="bnDemo" hidden>示範模式：畫面上的數值是模擬資料，不是手環的實際讀值。</div>
+
+<style>
+.state{background:var(--surface);border:1px solid var(--line);border-left-width:8px;border-radius:14px;padding:18px 18px 16px}
+body[data-level="idle"] .state{border-left-color:var(--ok)}
+body[data-level="watch"] .state{border-left-color:var(--warn);background:var(--warn-bg)}
+body[data-level="alarm"] .state{border-left-color:var(--crit);background:var(--crit-bg)}
+.state small{display:block;color:var(--muted);font-size:.8rem;margin-bottom:2px}
+.state .big{font-size:2rem;font-weight:700;line-height:1.2;margin:0;text-wrap:balance}
+body[data-level="idle"] .state .big{color:var(--ok)}
+body[data-level="watch"] .state .big{color:var(--warn)}
+body[data-level="alarm"] .state .big{color:var(--crit)}
+.state p{margin:6px 0 0;color:var(--ink)}
+.alarm{display:none;gap:12px;flex-direction:column;background:var(--crit-bg);border:2px solid var(--crit);border-radius:14px;padding:16px}
+body[data-level="alarm"] .alarm{display:flex}
+.alarm h2{margin:0;font-size:1.1rem;color:var(--crit)}
+.alarm p{margin:0}
+.btn.cancel{min-height:64px;font-size:1.25rem;font-weight:700;background:var(--crit);border-color:var(--crit);color:#fff}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]) .btn.cancel{color:#2a0808}}
+:root[data-theme="dark"] .btn.cancel{color:#2a0808}
+</style>
+  <section class="state" aria-live="polite">
+    <small>目前狀態</small>
+    <p class="big" id="stateName">尚未連線</p>
+    <p id="stateDesc">按「連線手環」開始。</p>
+  </section>
+
+  <section class="alarm" id="alarmBox" aria-live="assertive">
+    <h2 id="alarmTitle">偵測到跌倒</h2>
+    <p id="alarmText">請先確認配戴者的狀況。若沒有事，按下方按鈕取消警報。</p>
+    <button class="btn cancel" id="btnCancel" type="button">取消警報</button>
+    <label style="display:flex;gap:8px;align-items:center;font-size:.9rem"><input type="checkbox" id="muteSound"> 靜音（只關閉這個頁面的提示音）</label>
+  </section>
+
+<style>
+.tiles{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+@media (min-width:560px){.tiles{grid-template-columns:repeat(4,minmax(0,1fr))}}
+.tile{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-width:0}
+.tile h3{margin:0;font-size:.8rem;font-weight:500;color:var(--muted)}
+.tile .v{font-family:var(--font-num);font-size:1.75rem;font-weight:600;line-height:1.25;font-variant-numeric:tabular-nums}
+.tile .v small{font-size:.8rem;font-weight:500;color:var(--muted);margin-left:4px;font-family:var(--font-body)}
+.tile .s{font-size:.8rem;color:var(--muted);min-height:1.3em}
+</style>
+  <section class="tiles" aria-label="即時數值">
+    <div class="tile"><h3>心率</h3><div class="v"><span id="vHr">--</span><small>bpm</small></div><div class="s" id="sHr">尚未連線</div></div>
+    <div class="tile"><h3>目前加速度</h3><div class="v"><span id="vCur">--</span><small>m/s²</small></div><div class="s" id="sCur">靜止約 9.8</div></div>
+    <div class="tile"><h3>近 1 秒峰值</h3><div class="v"><span id="vPeak">--</span><small>m/s²</small></div><div class="s" id="sPeak">門檻 20.0</div></div>
+    <div class="tile"><h3>配戴</h3><div class="v" style="font-family:var(--font-body)"><span id="vWorn">--</span></div><div class="s" id="sWorn">以紅外線判斷</div></div>
+  </section>
+
+<style>
+.card{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:14px 16px}
+.card h2{margin:0 0 8px;font-size:1rem}
+.spark{width:100%;height:96px;display:block}
+.spark .grid{stroke:var(--line);stroke-width:1}
+.spark .thr{stroke:var(--crit);stroke-width:1;stroke-dasharray:4 3}
+.spark .line{stroke:var(--accent);stroke-width:2;fill:none;stroke-linejoin:round}
+.spark text{fill:var(--muted);font-size:10px;font-family:var(--font-num)}
+.hint{margin:6px 0 0;color:var(--muted);font-size:.8rem}
+</style>
+  <section class="card">
+    <h2>加速度（最近 60 秒）</h2>
+    <svg class="spark" id="spark" viewBox="0 0 300 96" preserveAspectRatio="none" role="img" aria-label="加速度趨勢圖">
+      <line class="grid" x1="0" y1="80" x2="300" y2="80"></line>
+      <line class="grid" x1="0" y1="40" x2="300" y2="40"></line>
+      <line class="thr" id="sparkThr" x1="0" y1="40" x2="300" y2="40"></line>
+      <polyline class="line" id="sparkLine" points=""></polyline>
+    </svg>
+    <p class="hint">縱軸 0 至 40 m/s²。虛線是撞擊門檻，高於它才會開始跌倒判斷。</p>
+  </section>
+
+<style>
+.log{list-style:none;margin:0;padding:0;display:flex;flex-direction:column}
+.log li{display:grid;grid-template-columns:5.2em minmax(0,1fr);gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:.92rem}
+.log li:first-child{border-top:none}
+.log time{font-family:var(--font-num);color:var(--muted);font-size:.85rem}
+.log .tag{font-weight:700}
+.log .tag.crit{color:var(--crit)} .log .tag.warn{color:var(--warn)} .log .tag.ok{color:var(--ok)}
+.log .sub{color:var(--muted);font-size:.82rem;display:block}
+.empty{color:var(--muted);margin:0}
+</style>
+  <section class="card">
+    <h2>事件紀錄</h2>
+    <ul class="log" id="log"></ul>
+    <p class="empty" id="logEmpty">還沒有事件。</p>
+  </section>
+
+<style>
+details.card summary{cursor:pointer;font-weight:700;min-height:32px;display:flex;align-items:center}
+.set{display:flex;flex-direction:column;gap:6px;margin-top:14px}
+.set label{font-size:.9rem;font-weight:500;display:flex;justify-content:space-between;gap:8px}
+.set output{font-family:var(--font-num);font-variant-numeric:tabular-nums}
+.set input[type=range]{width:100%;accent-color:var(--accent);min-height:32px}
+.row{display:flex;gap:10px;flex-wrap:wrap;margin-top:14px}
+</style>
+  <details class="card">
+    <summary>門檻設定與測試</summary>
+    <div class="set">
+      <label for="rThr">撞擊門檻 <output id="oThr">20.0 m/s²</output></label>
+      <input type="range" id="rThr" min="12" max="60" step="0.5" value="20">
+      <p class="hint">越低越容易啟動判斷，誤報也越多。約 20 m/s² 是 2g。</p>
+    </div>
+    <div class="set">
+      <label for="rStill">靜止容許值 <output id="oStill">3.0 m/s²</output></label>
+      <input type="range" id="rStill" min="1" max="10" step="0.5" value="3">
+      <p class="hint">撞擊後 5 秒內，加速度偏離 9.8 超過這個值就視為「有在動」，不會警報。</p>
+    </div>
+    <div class="set">
+      <label for="cWorn" style="justify-content:flex-start;align-items:center;gap:10px">
+        <input type="checkbox" id="cWorn" checked> 必須戴在身上才偵測跌倒
+      </label>
+      <p class="hint">桌上測試時可以暫時取消勾選。</p>
+    </div>
+    <div class="row">
+      <button class="btn" id="btnBeep" type="button">測試蜂鳴器</button>
+      <button class="btn" id="btnDemo" type="button">示範模式</button>
+      <button class="btn" id="btnClear" type="button">清除紀錄</button>
+    </div>
+    <p class="hint">手環不會回傳目前設定，重新開機後會回到預設值（20.0、3.0、必須配戴）。</p>
+  </details>
+
+<style>
+footer.note{color:var(--muted);font-size:.8rem}
+footer.note p{margin:0 0 6px}
+</style>
+  <footer class="note">
+    <p>此頁面只讀取與傳送資料給手環，不會上傳到網路。手環斷線或離開藍牙範圍時，頁面會顯示「手環失聯」。</p>
+    <p>電量欄位目前手環尚未提供。</p>
+  </footer>
+</div>
+
+<script>
+"use strict";
+const SVC="7c1a0001-4b6f-4d6e-9c1a-2f6c0b5e8a10";
+const C_STATUS="7c1a0002-4b6f-4d6e-9c1a-2f6c0b5e8a10";
+const C_EVENT ="7c1a0003-4b6f-4d6e-9c1a-2f6c0b5e8a10";
+const C_CMD   ="7c1a0004-4b6f-4d6e-9c1a-2f6c0b5e8a10";
+
+const STATES=[
+  {t:"待機中",d:"一切正常，持續監看。",lv:"idle"},
+  {t:"偵測到撞擊",d:"正在等待動作停止。",lv:"watch"},
+  {t:"觀察中",d:"確認撞擊後是否持續不動。",lv:"watch"},
+  {t:"預警",d:"手環正在嗶聲。沒事的話，請按手環按鈕或下方按鈕取消。",lv:"alarm"},
+  {t:"警報",d:"已超過取消時間。",lv:"alarm"}
+];
+const REASON={1:"撞擊後持續不動，判定為跌倒",2:"配戴者長按按鈕求救"};
+const CONF={0:"沒有心率資料",1:"心率沒有明顯上升",2:"心率比平常高，可信度較高"};
+const EVT={
+  1:{t:"預警開始",c:"warn"},2:{t:"跌倒警報",c:"crit"},3:{t:"手動求救",c:"crit"},
+  4:{t:"手環按鈕取消",c:"ok"},5:{t:"App 取消",c:"ok"}
+};
+
+const $=id=>document.getElementById(id);
+const store={
+  get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch(e){return d}},
+  set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}
+};
+
+let dev=null,server=null,chStatus=null,chEvent=null,chCmd=null;
+let userDisc=false,reconnectTimer=null,lostSince=0,lastStatusAt=0,mode="idle"; // idle|connecting|connected|lost|demo
+let cur=null,prevState=0,hist=[],events=store.get("cb_events",[]);
+let audioCtx=null,beepTimer=null,wakeLock=null,demoTimer=null,demo=null;
+
+/* ---------- 連線狀態列 ---------- */
+function setMode(m,text){
+  mode=m;
+  const chip=$("chip");chip.dataset.s=m;
+  $("chipText").textContent=text||({idle:"尚未連線",connecting:"連線中",connected:"已連線",lost:"手環失聯",demo:"示範模式"}[m]);
+  $("btnConnect").textContent=(m==="connected"||m==="demo"||m==="lost")?"中斷連線":"連線手環";
+  $("bnDemo").hidden=(m!=="demo");
+  if(m!=="lost")$("bnLost").hidden=true;
+}
+
+/* ---------- 解析封包 ---------- */
+function parseStatus(dv){
+  if(dv.byteLength<8)return null;
+  return{state:dv.getUint8(0),hr:dv.getUint8(1),peak:dv.getUint16(2,true)/10,cur:dv.getUint16(4,true)/10,
+    batt:dv.getUint8(6),reason:dv.getUint8(7),conf:dv.byteLength>8?dv.getUint8(8):0,
+    worn:dv.byteLength>9?dv.getUint8(9)===1:null};
+}
+function parseEvent(dv){
+  if(dv.byteLength<7)return null;
+  return{type:dv.getUint8(0),up:dv.getUint32(1,true),peak:dv.getUint16(5,true)/10,conf:dv.byteLength>7?dv.getUint8(7):0};
+}
+
+/* ---------- 畫面更新 ---------- */
+function fmt(n){return n.toFixed(1)}
+function render(s){
+  const st=STATES[s.state]||STATES[0];
+  document.body.dataset.level=st.lv;
+  $("stateName").textContent=st.t;
+  $("stateDesc").textContent=st.d;
+  const alarmOn=s.state>=3;
+  if(alarmOn){
+    $("alarmTitle").textContent=s.state===3?"預警：請確認配戴者狀況":"警報："+(s.reason===2?"手動求救":"偵測到跌倒");
+    $("alarmText").textContent=(REASON[s.reason]||"")+"。"+(s.conf?CONF[s.conf]+"。":"")+"若沒有事，請取消警報。";
+  }
+  $("vHr").textContent=s.hr>0?s.hr:"--";
+  $("sHr").textContent=s.hr>0?"已偵測":(s.worn===false?"未配戴":"量測中，請保持不動");
+  $("vCur").textContent=fmt(s.cur);
+  $("sCur").textContent="約 "+fmt(s.cur/9.80665)+" g";
+  $("vPeak").textContent=fmt(s.peak);
+  $("sPeak").textContent="門檻 "+fmt(parseFloat($("rThr").value));
+  $("vWorn").textContent=s.worn==null?"--":(s.worn?"已配戴":"未配戴");
+  $("sWorn").textContent=s.worn===false?"未配戴時不判斷跌倒":"以紅外線判斷";
+  pushHist(s.cur);
+  if(alarmOn&&prevState<3)onAlarmStart();
+  if(!alarmOn&&prevState>=3)onAlarmStop();
+  prevState=s.state;
+  document.title=alarmOn?"警報｜CareBand":"長照手環監看";
+}
+function resetView(){
+  document.body.dataset.level="idle";
+  $("stateName").textContent=({lost:"手環失聯",connecting:"連線中"}[mode])||"尚未連線";
+  $("stateDesc").textContent=mode==="lost"?"收不到手環資料，正在重新連線。":"按「連線手環」開始。";
+  ["vHr","vCur","vPeak","vWorn"].forEach(i=>$(i).textContent="--");
+}
+
+/* ---------- 趨勢圖 ---------- */
+function pushHist(v){
+  hist.push(v);if(hist.length>60)hist.shift();
+  const pts=hist.map((y,i)=>{
+    const x=hist.length<2?0:i*(300/59);
+    const yy=80-Math.min(Math.max(y,0),40)*2;
+    return x.toFixed(1)+","+yy.toFixed(1);
+  }).join(" ");
+  $("sparkLine").setAttribute("points",pts);
+}
+function setThrLine(){
+  const v=parseFloat($("rThr").value),y=80-Math.min(v,40)*2;
+  $("sparkThr").setAttribute("y1",y);$("sparkThr").setAttribute("y2",y);
+}
+
+/* ---------- 警報提示 ---------- */
+function ensureAudio(){
+  try{if(!audioCtx)audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+      if(audioCtx.state==="suspended")audioCtx.resume();}catch(e){}
+}
+function tone(){
+  if(!audioCtx||$("muteSound").checked)return;
+  try{const o=audioCtx.createOscillator(),g=audioCtx.createGain();
+    o.frequency.value=880;g.gain.value=.12;o.connect(g);g.connect(audioCtx.destination);
+    o.start();o.stop(audioCtx.currentTime+.25);}catch(e){}
+}
+function onAlarmStart(){
+  tone();clearInterval(beepTimer);beepTimer=setInterval(tone,700);
+  try{navigator.vibrate&&navigator.vibrate([300,150,300,150,600]);}catch(e){}
+}
+function onAlarmStop(){clearInterval(beepTimer);beepTimer=null;try{navigator.vibrate&&navigator.vibrate(0)}catch(e){}}
+
+/* ---------- 事件紀錄 ---------- */
+function addEvent(e){
+  const rec={ts:Date.now(),type:e.type,peak:e.peak,conf:e.conf,up:e.up};
+  events.unshift(rec);events=events.slice(0,50);store.set("cb_events",events);drawLog();
+}
+function drawLog(){
+  const ul=$("log");ul.textContent="";
+  $("logEmpty").hidden=events.length>0;
+  events.forEach(r=>{
+    const m=EVT[r.type]||{t:"事件 "+r.type,c:""};
+    const li=document.createElement("li");
+    const tm=document.createElement("time");
+    const d=new Date(r.ts);
+    tm.textContent=String(d.getHours()).padStart(2,"0")+":"+String(d.getMinutes()).padStart(2,"0")+":"+String(d.getSeconds()).padStart(2,"0");
+    const box=document.createElement("div");
+    const tag=document.createElement("span");tag.className="tag "+m.c;tag.textContent=m.t;
+    const sub=document.createElement("span");sub.className="sub";
+    const bits=[];
+    if(r.type<=3&&r.peak)bits.push("撞擊峰值 "+fmt(r.peak)+" m/s²");
+    if(r.type<=3)bits.push(CONF[r.conf]||"");
+    sub.textContent=bits.filter(Boolean).join("，");
+    box.append(tag,sub);li.append(tm,box);ul.append(li);
+  });
+}
+
+/* ---------- 收到資料 ---------- */
+function onStatus(dv){
+  const s=parseStatus(dv);if(!s)return;
+  lastStatusAt=Date.now();cur=s;
+  if(mode==="lost")setMode(demo?"demo":"connected");
+  render(s);
+}
+function onEvent(dv){const e=parseEvent(dv);if(e)addEvent(e)}
+
+/* ---------- 藍牙 ---------- */
+function supportHelp(msg){
+  const b=$("bnSupport");b.hidden=false;b.textContent=msg;
+}
+async function openGatt(){
+  server=await dev.gatt.connect();
+  const svc=await server.getPrimaryService(SVC);
+  chStatus=await svc.getCharacteristic(C_STATUS);
+  chEvent=await svc.getCharacteristic(C_EVENT);
+  chCmd=await svc.getCharacteristic(C_CMD);
+  chStatus.addEventListener("characteristicvaluechanged",e=>onStatus(e.target.value));
+  chEvent.addEventListener("characteristicvaluechanged",e=>onEvent(e.target.value));
+  await chStatus.startNotifications();
+  await chEvent.startNotifications();
+  lastStatusAt=Date.now();lostSince=0;
+  setMode("connected");
+  try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request("screen")}catch(e){}
+}
+async function connect(){
+  ensureAudio();
+  if(!navigator.bluetooth){
+    supportHelp("這個瀏覽器不支援 Web Bluetooth。iPhone 請安裝並使用 Bluefy 瀏覽器；Android 請使用 Chrome。也可以先按「示範模式」看看畫面。");
+    return;
+  }
+  $("bnSupport").hidden=true;
+  try{
+    userDisc=false;setMode("connecting");resetView();
+    dev=await navigator.bluetooth.requestDevice({filters:[{services:[SVC]}]});
+    dev.addEventListener("gattserverdisconnected",onDisc);
+    await openGatt();
+  }catch(e){
+    setMode("idle");resetView();
+    const name=e&&e.name||"";
+    if(name==="NotFoundError")return; // 使用者取消選擇
+    if(name==="SecurityError"||/permissions? policy|disallowed/i.test(String(e&&e.message)))
+      supportHelp("這個環境不允許使用藍牙。請在 Bluefy（iPhone）或 Chrome（Android）直接開啟此頁，不要在內嵌視窗裡開。");
+    else supportHelp("連線失敗："+(e&&e.message||e)+"。請確認手環有通電、離手機 1 公尺內，且沒有被其他 App 連線。");
+  }
+}
+function onDisc(){
+  onAlarmStop();
+  if(userDisc){setMode("idle");resetView();return;}
+  lostSince=lostSince||Date.now();
+  setMode("lost");resetView();
+  scheduleReconnect();
+}
+function scheduleReconnect(){
+  clearTimeout(reconnectTimer);
+  reconnectTimer=setTimeout(async()=>{
+    if(userDisc||!dev)return;
+    try{await openGatt();}catch(e){scheduleReconnect();}
+  },3000);
+}
+function disconnect(){
+  userDisc=true;clearTimeout(reconnectTimer);stopDemo();
+  try{if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}
+  try{wakeLock&&wakeLock.release()}catch(e){}
+  onAlarmStop();setMode("idle");resetView();prevState=0;
+}
+setInterval(()=>{
+  const b=$("bnLost");
+  if(mode==="lost"){
+    const sec=Math.round((Date.now()-lostSince)/1000);
+    b.hidden=false;b.className="banner "+(sec>15?"crit":"warn");
+    b.textContent="手環失聯 "+sec+" 秒，正在重新連線。"+(sec>15?"請確認手環有電、人在附近。":"");
+  }else if(mode==="connected"&&Date.now()-lastStatusAt>5000){
+    b.hidden=false;b.className="banner warn";b.textContent="超過 5 秒沒有收到手環資料。";
+  }else if(mode!=="lost"){b.hidden=true}
+},1000);
+
+/* ---------- 指令 ---------- */
+async function sendCmd(bytes){
+  if(mode==="demo"){demoCmd(bytes);return true}
+  if(!chCmd||mode!=="connected"){supportHelp("尚未連線，無法送出指令。");return false}
+  try{
+    const buf=new Uint8Array(bytes);
+    if(chCmd.writeValueWithResponse)await chCmd.writeValueWithResponse(buf);else await chCmd.writeValue(buf);
+    return true;
+  }catch(e){supportHelp("指令送出失敗："+(e&&e.message||e));return false}
+}
+const u16=v=>[v&255,(v>>8)&255];
+
+/* ---------- 示範模式 ---------- */
+function startDemo(){
+  userDisc=true;clearTimeout(reconnectTimer);
+  try{if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}
+  ensureAudio();
+  demo={state:0,t:0,hr:70,worn:true,peak:10,thr:20};
+  setMode("demo");hist=[];prevState=0;
+  clearInterval(demoTimer);
+  demoTimer=setInterval(demoTick,1000);demoTick();
+}
+function stopDemo(){clearInterval(demoTimer);demoTimer=null;demo=null}
+function demoTick(){
+  if(!demo)return;
+  demo.t++;
+  let c=9.8+(Math.random()-.5)*.5,pk=c+Math.random()*.3,hr=demo.worn?Math.round(70+Math.sin(demo.t/4)*3):0;
+  if(demo.state===1){c=22;pk=29.9;if(demo.t-demo.at>=1){demo.state=2;demo.at=demo.t}}
+  else if(demo.state===2){pk=10;if(demo.t-demo.at>=5){demo.state=3;demo.at=demo.t;addEvent({type:1,peak:29.9,conf:1,up:demo.t})}}
+  else if(demo.state===3){pk=10;if(demo.t-demo.at>=10){demo.state=4;addEvent({type:2,peak:29.9,conf:1,up:demo.t})}}
+  else if(demo.state===4){pk=10}
+  lastStatusAt=Date.now();
+  const s={state:demo.state,hr:hr,peak:Math.round(pk*10)/10,cur:Math.round(c*10)/10,batt:255,
+    reason:demo.state>=3?1:0,conf:demo.state>=3?1:0,worn:demo.worn};
+  cur=s;render(s);
+}
+function demoCmd(b){
+  if(b[0]===1&&demo&&demo.state>=3){demo.state=0;addEvent({type:5,peak:0,conf:0,up:demo.t});demoTick()}
+}
+function demoFall(){
+  if(!demo)return;demo.state=1;demo.at=demo.t;
+}
+
+/* ---------- 事件綁定 ---------- */
+$("btnConnect").addEventListener("click",()=>{
+  if(mode==="connected"||mode==="demo"||mode==="lost")disconnect();else connect();
+});
+$("btnCancel").addEventListener("click",()=>sendCmd([1]));
+$("btnBeep").addEventListener("click",()=>{ensureAudio();if(mode==="demo")tone();else sendCmd([2])});
+$("btnDemo").addEventListener("click",()=>{if(mode==="demo"){disconnect()}else{startDemo()}});
+$("btnClear").addEventListener("click",()=>{events=[];store.set("cb_events",events);drawLog()});
+$("rThr").addEventListener("input",e=>{$("oThr").textContent=fmt(+e.target.value)+" m/s²";setThrLine();$("sPeak").textContent="門檻 "+fmt(+e.target.value)});
+$("rThr").addEventListener("change",e=>sendCmd([3,...u16(Math.round(+e.target.value*10))]));
+$("rStill").addEventListener("input",e=>{$("oStill").textContent=fmt(+e.target.value)+" m/s²"});
+$("rStill").addEventListener("change",e=>sendCmd([4,...u16(Math.round(+e.target.value*10))]));
+$("cWorn").addEventListener("change",e=>sendCmd([5,e.target.checked?1:0,0]));
+$("muteSound").checked=store.get("cb_mute",false);
+$("muteSound").addEventListener("change",e=>store.set("cb_mute",e.target.checked));
+// 示範模式額外按鈕: 在示範時長按標題可模擬跌倒
+$("bnDemo").addEventListener("click",demoFall);
+$("bnDemo").style.cursor="pointer";
+$("bnDemo").textContent="示範模式：畫面上的數值是模擬資料，不是手環的實際讀值。點這一行可以模擬一次跌倒。";
+document.addEventListener("visibilitychange",async()=>{
+  if(document.visibilityState==="visible"&&mode==="connected"){try{if(navigator.wakeLock)wakeLock=await navigator.wakeLock.request("screen")}catch(e){}}
+});
+
+drawLog();setThrLine();resetView();setMode("idle");
+</script>
+</body>
+</html>
